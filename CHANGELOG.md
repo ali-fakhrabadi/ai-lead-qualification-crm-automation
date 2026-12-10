@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-10
+
+First tagged release.
 
 ### Added
 
+- Demo GIF at the top of the README, cut from the walkthrough video.
+- Issue templates and private vulnerability reporting.
 - GoHighLevel connector (`LEAD_CRM_PROVIDER=gohighlevel`, API v2, one location): contacts by
   upsert, businesses, contact-business link, notes; `GOHIGHLEVEL_MAP` for its field names.
   Tested against a local mock of the API (`backend/tests/mocks/gohighlevel.py`) with 16 unit and
