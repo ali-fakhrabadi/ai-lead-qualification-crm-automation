@@ -11,7 +11,9 @@ runs locally with **Ollama** (OpenAI optional).
 > Independent reference project built with synthetic data for a fictional consultancy
 > ("Northwind Automation Studio"). It is not client work and contains no real leads.
 
-![Lead detail: qualification, CRM sync and the draft waiting for approval](assets/screenshots/04-lead-detail-qualification.png)
+![A form submission, a repeated request caught as a duplicate, the pipeline dashboard and the local model's qualification, recorded from the running system](assets/demo/08-ai-lead-qualification-crm-automation-demo.gif)
+
+*20 s excerpt at 1.5x speed. Full walkthrough: [video (85 s)](assets/demo/08-ai-lead-qualification-crm-automation-demo.mp4).*
 
 ## The problem
 
