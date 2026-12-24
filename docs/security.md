@@ -43,7 +43,8 @@ and n8n. Controls by area; the threats they answer are in [threat-model.md](thre
   time and note; edits are audited.
 - Delivery mode `sink` (default) sends to the local Mailpit only. Real SMTP needs
   `LEAD_DELIVERY_MODE=smtp` **and** `LEAD_DELIVERY_ALLOW_REAL_RECIPIENTS=true` (refused otherwise
-  at start-up). Approval is blocked while a duplicate review is open on the lead.
+  at start-up); `compose.yaml` fixes the mode to `sink`, so it takes a change of that file.
+- A model draft with a link, a price or leaked prompt text is replaced by the template draft. Approval is blocked while a duplicate review is open on the lead.
 - n8n's only outbound mail is the operator notification, to the configured operators' mailbox.
 
 ## Input handling
@@ -76,7 +77,8 @@ and n8n. Controls by area; the threats they answer are in [threat-model.md](thre
   Mailpit; `edge` only for what must be reachable. Published ports: the web entry point (bind
   address configurable), and the n8n editor and Mailpit UI on `127.0.0.1`. PostgreSQL is never
   published.
-- Least-privilege database roles: `lead_owner` (migrations), `lead_app` (data only, no DDL),
+- Least-privilege database roles: `lead_owner` (migrations), `lead_app` (data only, no DDL; it can
+  add audit events and read them, but not change or delete them),
   `n8n` and `crm_demo` with their own databases and no access to `leads`.
 - Images pinned by digest; dependencies locked with hashes; pip-audit, npm audit and Trivy in CI.
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, type FormConfig, type IntakeResult, type LeadForm } from "../api";
 import { Logo } from "../components/Shell";
 import { newSubmissionId } from "../ids";
@@ -17,7 +17,6 @@ const EMPTY: LeadForm = {
   consent_marketing: false,
   nickname: "",
 };
-
 
 const LABELS: Record<string, string> = {
   first_name: "First name",
@@ -38,8 +37,9 @@ export function LeadFormPage() {
   const [failure, setFailure] = useState<string | null>(null);
   const [result, setResult] = useState<IntakeResult | null>(null);
   const [busy, setBusy] = useState(false);
-  // One id per filled-in form: a double click or a retry is recognised as the same submission.
-  const submissionId = useMemo(newSubmissionId, [result]);
+  // One id per content: a double click or an unchanged retry is recognised as the same submission.
+  // Changed text gets a new id; the server refuses an id that comes back with other content.
+  const submission = useRef<{ id: string; content: string } | null>(null);
 
   useEffect(() => {
     api.formConfig().then(setConfig).catch(() => setFailure("The form is not available right now."));
@@ -53,8 +53,11 @@ export function LeadFormPage() {
     setBusy(true);
     setErrors({});
     setFailure(null);
+    const content = JSON.stringify(form);
+    if (submission.current?.content !== content) submission.current = { id: newSubmissionId(), content };
     try {
-      setResult(await api.submitLead(form, submissionId));
+      setResult(await api.submitLead(form, submission.current.id));
+      submission.current = null;
       setForm(EMPTY);
     } catch (err) {
       if (err instanceof ApiError && err.details.length) {

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import ProgrammingError
 
 from app.services.webhooks import sign
 from tests.integration.conftest import INTERNAL, lead_payload, login
@@ -182,6 +185,12 @@ def test_plus_tag_variant_is_flagged_as_possible_duplicate(
     assert reasons == ["same_mailbox_different_plus_tag"]
 
 
+def test_underscore_in_a_mailbox_name_is_not_a_wildcard(api: TestClient, clean_db: Engine) -> None:
+    submit(api, email="ann-lee+crm@shared-mail.example", last_name="Lee", website=None)
+    submit(api, email="ann_lee@shared-mail.example", last_name="Other", website=None)
+    assert count(clean_db, "SELECT count(*) FROM duplicate_reviews") == 0
+
+
 @pytest.mark.parametrize(
     ("overrides", "field"),
     [
@@ -214,7 +223,8 @@ def test_honeypot_submission_looks_accepted_but_is_not_stored(
     api: TestClient, clean_db: Engine
 ) -> None:
     response = submit(api, nickname="bot-filled")
-    assert response.status_code == 202 and response.json()["lead_reference"] == "L-pending"
+    reference = response.json()["lead_reference"]
+    assert response.status_code == 202 and reference[2:].isdigit()  # like any real lead's
     assert count(clean_db, "SELECT count(*) FROM leads") == 0
     assert (
         count(clean_db, "SELECT count(*) FROM audit_events WHERE action = 'intake.spam_dropped'")
@@ -311,6 +321,61 @@ def test_login_refresh_rotation_and_reuse_detection(api: TestClient, make_user: 
     assert reuse.status_code == 401
     newest = rotated.json()["refresh_token"]
     assert api.post("/api/v1/auth/refresh", json={"refresh_token": newest}).status_code == 401
+
+
+def at_the_same_moment(engine: Engine, row: str, calls: list[Callable[[], Any]]) -> list[Any]:
+    """Run the calls so that all of them have read the row before the first one can change it."""
+    waiting = "SELECT count(*) FROM pg_locks WHERE NOT granted"
+    with ThreadPoolExecutor(len(calls)) as pool:
+        with engine.begin() as conn:
+            conn.execute(text(f"{row} FOR UPDATE"))
+            results = [pool.submit(call) for call in calls]
+            deadline = time.monotonic() + 10
+            while count(engine, waiting) < len(calls):
+                assert time.monotonic() < deadline, "the calls never reached the locked row"
+                time.sleep(0.02)
+        return [r.result() for r in results]
+
+
+def test_two_refreshes_at_the_same_moment_do_not_both_succeed(
+    api: TestClient, clean_db: Engine, make_user: Any
+) -> None:
+    email = make_user("olivia@ops.example", "operator")
+    login = {"email": email, "password": "integration-password-1"}
+    token = api.post("/api/v1/auth/login", json=login).json()["refresh_token"]
+
+    def refresh() -> int:
+        return api.post("/api/v1/auth/refresh", json={"refresh_token": token}).status_code
+
+    answers = at_the_same_moment(clean_db, "SELECT id FROM refresh_tokens", [refresh, refresh])
+    assert sorted(answers) == [200, 401]
+    # The late one looks like reuse of a rotated token, so the whole family is revoked.
+    assert count(clean_db, "SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == 0
+
+
+def test_replays_at_the_same_moment_are_all_counted(api: TestClient, clean_db: Engine) -> None:
+    submit(api, submission_id="r" * 32)
+
+    def replay() -> bool:
+        return bool(submit(api, submission_id="r" * 32).json()["replayed"])
+
+    assert at_the_same_moment(clean_db, "SELECT id FROM lead_events", [replay, replay]) == [
+        True,
+        True,
+    ]
+    assert count(clean_db, "SELECT replay_count FROM lead_events") == 2
+
+
+def test_the_application_role_cannot_rewrite_the_audit_log(
+    api: TestClient, clean_db: Engine
+) -> None:
+    from app.db.session import get_engine
+
+    submit(api)
+    for statement in ("UPDATE audit_events SET action = 'x'", "DELETE FROM audit_events"):
+        with pytest.raises(ProgrammingError, match="permission denied"), get_engine().begin() as c:
+            c.execute(text(statement))
+    assert count(clean_db, "SELECT count(*) FROM audit_events") > 0
 
 
 def test_wrong_password_and_unknown_user_look_the_same(api: TestClient, make_user: Any) -> None:

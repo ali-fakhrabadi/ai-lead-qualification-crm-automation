@@ -19,7 +19,11 @@ _REDACT = [
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED_JWT]"),
     (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "[REDACTED_KEY]"),
     (
-        re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)\b(\s*[:=]\s*)\S+"),
+        # key=value and key: value, also quoted as in JSON (a quoted value may contain spaces).
+        re.compile(
+            r"(?i)\b(password|passwd|secret|api[_-]?key|token)\b"
+            r"([\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|\S+)"
+        ),
         r"\1\2[REDACTED]",
     ),
     (

@@ -3,7 +3,8 @@
 The lead row is not locked while the model runs (that can take a minute on a CPU): the status
 change is committed first, the model is called, and the result is stored in a new transaction.
 A concurrent duplicate run produces the same input hash and loses on the unique index, so a
-lead never gets two valid assessments for the same input.
+lead never gets two valid assessments for the same input. If the lead changed while the model
+was reading the old text, the answer is kept as superseded and the lead is assessed again.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from app.qualification.providers import (
 from app.qualification.rubric import Rubric, get_rubric
 from app.qualification.rules import apply_rules, invalid_output_result
 from app.qualification.schema import OutputError, QualificationOutput, json_schema, parse_output
-from app.services import audit, lifecycle
+from app.services import audit, lifecycle, outbox
 
 log = logging.getLogger("lead.qualification")
 S = LeadStatus
@@ -212,7 +213,8 @@ def qualify(
         status, error = AssessmentStatus.PROVIDER_ERROR, f"permanent: {exc}"
 
     latency = int((datetime.now(UTC) - started).total_seconds() * 1000)
-    lead = db.get(Lead, lead_id, with_for_update=True)
+    # populate_existing: this session still holds the row as it was before the model call.
+    lead = db.get(Lead, lead_id, with_for_update=True, populate_existing=True)
     assert lead is not None
     assessment = Assessment(
         id=uuid.uuid4(),
@@ -257,6 +259,31 @@ def qualify(
         raise AppError(
             "The model provider rejected the request", code="model_error", status_code=422
         )
+
+    if input_hash(lead_context(lead), rubric, provider) != ihash:
+        # A new inquiry (or an accepted correction) arrived while the model was working: this
+        # answer is about text that is no longer the lead's.
+        assessment.parsed = output.model_dump(mode="json") if output else None
+        assessment.superseded = True
+        db.add(assessment)
+        if lead.status is S.PENDING_QUALIFICATION:
+            lifecycle.transition(lead, S.NEW)
+            outbox.enqueue(
+                db,
+                outbox.LEAD_RECEIVED,
+                lead_id=lead.id,
+                correlation_id=correlation_id,
+                payload={"reason": "changed_during_qualification"},
+            )
+        audit.record(
+            db,
+            "qualification.outdated",
+            lead_id=lead.id,
+            correlation_id=correlation_id,
+            details={"assessment_id": str(assessment.id), "latency_ms": latency},
+        )
+        db.flush()
+        return QualifyOutcome(lead, assessment, reused=False)
 
     if output is None:
         rules = invalid_output_result()
@@ -305,7 +332,7 @@ def qualify(
     lead.decision = rules.decision
     lead.score = rules.score
     lead.intent_category = output.intent_category.value if output else None
-    lead.review_reasons = sorted(set(lead.review_reasons) | set(rules.reasons))
+    lead.review_reasons = sorted({*lifecycle.duplicate_reasons(lead), *rules.reasons})
     target = S.QUALIFIED if rules.decision is Decision.QUALIFIED else S.NEEDS_REVIEW
     lifecycle.transition(lead, target)
     if target is S.QUALIFIED:

@@ -1,7 +1,7 @@
 """Test settings, applied before the application reads its configuration.
 
 Unit tests need no services. Integration tests (tests/integration) use a real PostgreSQL; its
-connection comes from LEAD_DB_* variables set by the test runner (see docs/testing.md).
+connection comes from LEAD_DB_* variables set by the test runner (see CONTRIBUTING.md).
 """
 
 from __future__ import annotations

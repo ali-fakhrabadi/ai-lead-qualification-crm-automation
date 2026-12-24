@@ -72,8 +72,11 @@ def login(db: Session, settings: Settings, email: str, password: str, ip: str) -
 
 def refresh(db: Session, settings: Settings, token: str, ip: str) -> TokenPair:
     now = datetime.now(UTC)
+    # Locked: of two concurrent requests with one token, the second must see the rotation.
     row = db.scalar(
-        select(RefreshToken).where(RefreshToken.token_hash == hash_refresh_token(token))
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == hash_refresh_token(token))
+        .with_for_update()
     )
     if row is None:
         raise Unauthorized("Invalid refresh token")

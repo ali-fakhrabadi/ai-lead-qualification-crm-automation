@@ -26,7 +26,7 @@ from app.db.models import (
     LeadStatus,
     Stage,
 )
-from app.delivery.mail import DeliveryError, send
+from app.delivery.mail import DeliveryError, new_message_id, send
 from app.qualification import prompt as prompts
 from app.qualification.providers import (
     LLMProvider,
@@ -40,8 +40,14 @@ from app.services import audit, lifecycle, outbox
 from app.services.qualification import lead_context
 
 S = LeadStatus
-DRAFTABLE = frozenset({S.SYNCED_TO_CRM, S.QUALIFIED, S.FOLLOW_UP_REJECTED})
-_URL = re.compile(r"(?i)\b(https?://|www\.)\S+")
+# What a model draft must not contain although the prompt already says so: links (also bare
+# domains), prices and leaked prompt text. A hit costs little: the template draft is used.
+_FORBIDDEN = re.compile(
+    r"(?i)\b(https?://|www\.)\S+"
+    r"|\b[a-z0-9-]+\.(com|net|org|io|ai|app|dev|co|info|biz|example)\b"
+    r"|[$€£]\s?\d|\b\d[\d.,]*\s?(usd|eur|gbp|dollars?|euros?|pounds?)\b"
+    r"|<<<|\bRules:"
+)
 
 
 def _open_draft(db: Session, lead_id: uuid.UUID) -> FollowUpDraft | None:
@@ -51,6 +57,21 @@ def _open_draft(db: Session, lead_id: uuid.UUID) -> FollowUpDraft | None:
             FollowUpDraft.status.in_([DraftStatus.DRAFT, DraftStatus.APPROVED]),
         )
     )
+
+
+def _draftable(lead: Lead, settings: Settings) -> bool:
+    if lead.status is S.QUALIFIED:
+        return settings.crm_provider == "none"  # otherwise the CRM sync comes first
+    if lead.status is S.RETRY_PENDING:
+        return lead.retry_stage is Stage.FOLLOW_UP_DRAFT
+    return lead.status in (S.SYNCED_TO_CRM, S.FOLLOW_UP_REJECTED)
+
+
+def _reuse(lead: Lead, draft: FollowUpDraft, settings: Settings) -> FollowUpDraft:
+    """The open draft of a lead that came back here (re-qualified): it waits for approval again."""
+    if draft.status is DraftStatus.DRAFT and _draftable(lead, settings):
+        lifecycle.transition(lead, S.FOLLOW_UP_DRAFT_READY)
+    return draft
 
 
 def template_draft(lead: Lead) -> tuple[str, str]:
@@ -68,9 +89,8 @@ def template_draft(lead: Lead) -> tuple[str, str]:
 
 
 def _safe(draft: DraftOutput) -> tuple[str, str] | None:
-    """Reject model drafts with links or leaked prompt markers; plain text only."""
-    text = f"{draft.subject}\n{draft.body}"
-    if _URL.search(text) or "<<<" in text or "Rules:" in text:
+    """Reject model drafts with links, prices or leaked prompt markers; plain text only."""
+    if _FORBIDDEN.search(f"{draft.subject}\n{draft.body}"):
         return None
     return draft.subject.strip(), draft.body.strip()
 
@@ -89,10 +109,8 @@ def create_draft(
         raise NotFound("Lead not found")
     existing = _open_draft(db, lead.id)
     if existing is not None:
-        return existing, False
-    if lead.status not in DRAFTABLE and not (
-        lead.status is S.RETRY_PENDING and lead.retry_stage is Stage.FOLLOW_UP_DRAFT
-    ):
+        return _reuse(lead, existing, settings), False
+    if not _draftable(lead, settings):
         raise AppError(
             f"A lead in status {lead.status.value} is not ready for a follow-up draft",
             code="not_draftable",
@@ -125,11 +143,11 @@ def create_draft(
         except (ProviderUnavailable, ProviderError, OutputError):
             pass  # the template draft is used and labelled as such
 
-    lead = db.get(Lead, lead_id, with_for_update=True)
+    lead = db.get(Lead, lead_id, with_for_update=True, populate_existing=True)
     assert lead is not None
     existing = _open_draft(db, lead.id)
     if existing is not None:
-        return existing, False
+        return _reuse(lead, existing, settings), False
     version = (
         db.scalar(select(func.max(FollowUpDraft.version)).where(FollowUpDraft.lead_id == lead.id))
         or 0
@@ -167,10 +185,10 @@ def create_draft(
 
 
 def _get(db: Session, draft_id: uuid.UUID, lock: bool = True) -> tuple[FollowUpDraft, Lead]:
-    draft = db.get(FollowUpDraft, draft_id, with_for_update=lock)
+    draft = db.get(FollowUpDraft, draft_id, with_for_update=lock, populate_existing=True)
     if draft is None:
         raise NotFound("Draft not found")
-    lead = db.get(Lead, draft.lead_id, with_for_update=lock)
+    lead = db.get(Lead, draft.lead_id, with_for_update=lock, populate_existing=True)
     assert lead is not None
     return draft, lead
 
@@ -266,10 +284,24 @@ def reject(
     return draft
 
 
+def _unfinished(draft: FollowUpDraft) -> bool:
+    """A delivery was recorded as started, but neither its success nor its failure was."""
+    return (
+        draft.status is DraftStatus.APPROVED
+        and draft.delivery_message_id is not None
+        and draft.delivery_error is None
+    )
+
+
 def deliver(
     db: Session, settings: Settings, draft_id: uuid.UUID, correlation_id: str
 ) -> tuple[FollowUpDraft, bool]:
-    """Send an approved draft (to the sink by default). Idempotent: delivered once."""
+    """Send an approved draft (to the sink by default), once.
+
+    An SMTP server and a database cannot commit together, so the attempt is recorded first. If
+    the process dies in between, nobody knows whether the message left: the next run then stops
+    and leaves the decision to a person instead of writing to the lead a second time.
+    """
     draft, lead = _get(db, draft_id)
     if draft.status is DraftStatus.DELIVERED:
         return draft, False
@@ -277,8 +309,30 @@ def deliver(
         raise AppError(
             "Only an approved follow-up can be delivered", code="not_approved", status_code=409
         )
+    if _unfinished(draft):
+        draft.delivery_error = "interrupted: the message may or may not have been sent"
+        lifecycle.transition(lead, S.FAILED, retry_stage=Stage.FOLLOW_UP_DELIVERY)
+        audit.record(
+            db,
+            "follow_up.delivery_unknown",
+            outcome="failure",
+            lead_id=lead.id,
+            correlation_id=correlation_id,
+            details={"draft_id": str(draft.id), "message_id": draft.delivery_message_id},
+        )
+        db.commit()
+        raise Conflict(
+            "An earlier delivery was interrupted; check the mail server, then retry",
+            code="delivery_outcome_unknown",
+        )
+    message_id = new_message_id()
+    draft.delivery_message_id, draft.delivery_error = message_id, None
+    db.commit()
+    draft, lead = _get(db, draft_id)  # locked again until the result is stored
+    if not (_unfinished(draft) and draft.delivery_message_id == message_id):
+        raise Conflict("Another run took over this delivery", code="delivery_in_progress")
     try:
-        message_id = send(settings, lead.email, draft.subject, draft.body, f"L-{lead.reference}")
+        send(settings, lead.email, draft.subject, draft.body, f"L-{lead.reference}", message_id)
     except DeliveryError as exc:
         draft.delivery_error = str(exc)[:300]
         lifecycle.transition(lead, S.RETRY_PENDING, retry_stage=Stage.FOLLOW_UP_DELIVERY)
@@ -298,7 +352,6 @@ def deliver(
         ) from exc
     draft.status = DraftStatus.DELIVERED
     draft.delivery_channel = settings.delivery_mode
-    draft.delivery_message_id = message_id
     draft.delivered_at = datetime.now(UTC)
     draft.delivery_error = None
     if lead.status is S.RETRY_PENDING:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import uuid
+from pathlib import Path
 
 import jwt
 import pytest
@@ -286,3 +288,47 @@ def test_secrets_are_read_from_files(tmp_path: object, monkeypatch: pytest.Monke
     s = Settings(environment="test")
     assert s.jwt_secret.get_secret_value() == "f" * 40
     assert s.webhook_secrets == {"crm-form": "abc"}
+
+
+def test_api_docs_are_off_in_production_unless_asked_for() -> None:
+    production = {"environment": "production", "fault_injection_enabled": False}
+    assert settings(**production).enable_docs is False
+    assert settings(**production, enable_docs=True).enable_docs is True
+    assert settings().enable_docs is True
+
+
+def test_zero_width_joiners_stay_inside_words_only() -> None:
+    # "nim-fasele": part of Persian spelling, but noise at the edge of a word.
+    word = "\u0645\u06cc\u200c\u0631\u0648\u0645"
+    assert clean_text(word) == word
+    assert clean_text("\u200cMaya\u200c Chen\u200d") == "Maya Chen"
+    with pytest.raises(InvalidField):
+        normalize_name("\u200c\u200d", "first_name")
+    assert name_key(word, "x") == name_key(word.replace("\u200c", ""), "x")
+
+
+# --- compose.yaml ---------------------------------------------------------------------------------
+# Settings that compose.yaml leaves out on purpose.
+NOT_CONFIGURABLE = {
+    "db_port",  # the bundled PostgreSQL
+    "jwt_issuer",
+    "jwt_audience",
+    "n8n_lead_webhook_path",  # part of the exported workflows
+    "n8n_follow_up_webhook_path",
+    "delivery_allow_real_recipients",  # real email needs a change of compose.yaml, not of .env
+}
+
+
+def test_every_setting_reaches_the_containers() -> None:
+    compose = Path(__file__).resolve().parents[3] / "compose.yaml"
+    if not compose.exists():
+        pytest.skip("compose.yaml is not part of this copy")
+    blocks = compose.read_text(encoding="utf-8").split("\nservices:")[0]
+    names = [n.lower() for n in re.findall(r"^  LEAD_([A-Z0-9_]+):", blocks, re.M)]
+    passed = {*names, *(n.removesuffix("_file") for n in names)}
+    assert set(Settings.model_fields) - passed == NOT_CONFIGURABLE
+
+
+def test_logs_redact_quoted_json_values() -> None:
+    text = redact('{"password": "two words", "user": "maya"} token=\'a b\' {"secret":"x"}')
+    assert text == '{"password": [REDACTED], "user": "maya"} token=[REDACTED] {"secret":[REDACTED]}'

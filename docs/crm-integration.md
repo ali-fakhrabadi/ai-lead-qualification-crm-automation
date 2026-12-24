@@ -26,6 +26,8 @@ uses, with its own database and token, so the whole pipeline runs locally withou
    202 to the contact). The note holds the decision, score, intent, fit, urgency, the model's
    short summary and the review reasons, never the raw message.
 4. A hash of the properties skips an update when nothing changed.
+5. If a person deleted the contact or company in the CRM, the next sync finds or creates it again and
+   adds the note to the new contact.
 
 Every HTTP call is stored in `crm_attempts` (operation, outcome, status, duration) and the sync
 record (`crm_syncs`) keeps the remote ids, the attempt count and the last error code, all shown on
@@ -40,7 +42,8 @@ the lead page.
 | `lq_reference`, `lq_decision`, `lq_score`, `lq_intent`, `lq_interest` | custom properties: create them in HubSpot first (single-line text, group "Lead qualification"), or remove them from the map |
 
 To rename or drop properties, set `LEAD_CRM_PROPERTY_MAP_FILE` to a JSON file with the same shape
-as `DEFAULT_MAP` in `backend/app/crm/mapping.py`.
+as `DEFAULT_MAP` in `backend/app/crm/mapping.py`. With Compose, put the file in `config/`
+([config/README.md](../config/README.md)).
 
 ## Errors
 

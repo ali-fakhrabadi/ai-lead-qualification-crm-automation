@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Found by reading the code line by line and running every step in a lab. The code fixes have
+regression tests; three container and response details do not (Ollama network, dispatcher secrets,
+honeypot reference).
+
+### Fixed
+
+- `LEAD_CRM_PROVIDER=none` stopped every qualified lead at the draft step (`409`); so did a draft
+  step resumed after a workflow error.
+- A new inquiry from the address of a `failed` lead was answered with `409` and lost.
+- A re-qualified lead with an open draft could not be approved any more.
+- Settings such as `LEAD_RUBRIC_FILE`, `LEAD_RATE_LIMIT_*`, `LEAD_DISPATCH_*` or
+  `LEAD_RETENTION_DAYS` in `.env` never reached the containers. `compose.yaml` now passes them all
+  and mounts `config/` for the two configuration files.
+- A process killed between sending a follow-up and storing the result sent it again on the next run.
+- With two dispatchers, the first commit released the locks of a whole batch and events could be
+  delivered twice.
+- A message that arrived while the model was reading the previous one was never assessed.
+- Review reasons of an old assessment stayed on the lead for ever.
+- A contact or company deleted in the CRM made every later sync of the lead fail.
+- Two simultaneous refreshes with one token both succeeded, past the reuse detection.
+- `_` in a mailbox name worked as a wildcard in the duplicate search.
+- Concurrent replays overwrote each other's `replay_count`.
+- The lead form kept its submission id after an edit, so a corrected retry could be refused.
+- Zero-width (non-)joiners, part of Persian and other spelling, were removed inside words.
+- The integration tests empty their database; they now refuse one without `test` in its name.
+- `docker compose --profile ollama`: the container had no way to download a model.
+
+### Security
+
+- The honeypot answered with a reference no real lead has.
+- The prompt fence could be rebuilt from nested angle brackets.
+- An answer without any evidence quote no longer qualifies a lead.
+- Model drafts with bare domains or prices are replaced by the template.
+- The application's database role cannot update or delete audit events (migration `0002`).
+- The dispatcher container gets 4 secrets instead of 8.
+- Interactive API docs are off in production by default, as documented.
+- Log redaction covers quoted JSON values.
+
 ## 1.0.0 - 2026-12-10
 
 First tagged release.

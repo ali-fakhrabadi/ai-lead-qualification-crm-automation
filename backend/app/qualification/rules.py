@@ -13,6 +13,7 @@ from typing import Any
 from app.db.models import Decision
 from app.qualification.rubric import Rubric
 from app.qualification.schema import Fit, Intent, QualificationOutput
+from app.services.normalize import strip_joiners
 
 
 @dataclass
@@ -33,7 +34,7 @@ class RuleResult:
 
 
 def _fold(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = strip_joiners(unicodedata.normalize("NFKC", text)).casefold()
     text = re.sub(r"[\u2018\u2019\u201c\u201d]", "'", text)
     return re.sub(r"\s+", " ", text).strip(" .\"'")
 
@@ -100,7 +101,7 @@ def apply_rules(
         reasons.append("possible_spam_or_test")
     if output.service_fit in (Fit.NONE, Fit.UNCLEAR):
         reasons.append(f"service_fit_{output.service_fit.value}")
-    if output.evidence and not evidence:
+    if not evidence:  # nothing quoted, or nothing quoted that is really there
         reasons.append("evidence_not_found_in_message")
     if result.score < rubric.qualified_threshold:
         reasons.append("score_below_threshold")

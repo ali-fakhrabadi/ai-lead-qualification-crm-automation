@@ -17,7 +17,7 @@ secrets.
 | Accept / Reject | `202` to the dispatcher, or `400` with the reason (nothing else runs) |
 | Link execution | Tells the API which n8n execution handles the event |
 | Next step → Route next step | The API decides: `qualify`, `crm_sync`, `follow_up_draft` or stop. Replays and resumed events continue where the lead stands |
-| Qualify lead → Plan qualification retry → Qualification outcome ⟲ Wait | One API call per attempt; `plan_retry.js` classifies the answer (ok / retry / exhausted / permanent) and computes the wait (exponential, full jitter, `Retry-After`, max 60 s) |
+| Qualify lead → Plan qualification retry → Qualification outcome ⟲ Wait | One API call per attempt; `plan_retry.js` classifies the answer (ok / retry / exhausted / permanent) and computes the wait (exponential, equal jitter, `Retry-After`, max 60 s) |
 | Sync CRM contact → Plan CRM retry → CRM outcome ⟲ Wait | Same pattern |
 | Create follow-up draft → Plan draft retry → Draft outcome ⟲ Wait | Same pattern |
 | New draft? → Notify operators | Email to the operators' mailbox (the Mailpit sink in the demo) only when a draft was created now, so replays do not notify twice. **Nothing is sent to the lead** |

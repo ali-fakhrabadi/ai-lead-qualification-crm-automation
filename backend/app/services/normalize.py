@@ -38,7 +38,13 @@ FREE_MAIL_DOMAINS = frozenset(
         "fastmail.com",
     }
 )
-_CONTROL = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u2028\u2029]")
+_CONTROL = re.compile(
+    r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b\u200e\u200f\u2028\u2029]"
+)
+# The zero-width (non-)joiner is part of the spelling in Persian, Hindi and other languages, but
+# only inside a word; at its edge it is invisible noise.
+_JOINERS = re.compile(r"[\u200c\u200d]")
+_STRAY_JOINER = re.compile(r"(?<!\S)[\u200c\u200d]+|[\u200c\u200d]+(?!\S)")
 _SPACES = re.compile(r"[ \t]+")
 _DOMAIN = re.compile(r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$")
 _NAME_BAD = re.compile(r"(https?://|www\.|[<>{}\[\]|\\@])", re.IGNORECASE)
@@ -55,13 +61,18 @@ def clean_text(value: str | None, *, multiline: bool = False) -> str:
     if value is None:
         return ""
     text = unicodedata.normalize("NFC", value)
-    text = _CONTROL.sub("", text)
+    text = _STRAY_JOINER.sub("", _CONTROL.sub("", text))
     if multiline:
         lines = [_SPACES.sub(" ", line).strip() for line in text.replace("\r\n", "\n").split("\n")]
         text = "\n".join(lines)
         text = re.sub(r"\n{3,}", "\n\n", text)
         return text.strip()
     return _SPACES.sub(" ", text.replace("\n", " ")).strip()
+
+
+def strip_joiners(value: str) -> str:
+    """For comparisons and pattern checks, where an invisible character must not matter."""
+    return _JOINERS.sub("", value)
 
 
 def normalize_email(value: str) -> str:
@@ -122,7 +133,7 @@ def company_domain(normalized_email: str, website_host: str | None) -> str | Non
 
 
 def name_key(first: str, last: str) -> str:
-    folded = unicodedata.normalize("NFKD", f"{first} {last}".casefold())
+    folded = unicodedata.normalize("NFKD", strip_joiners(f"{first} {last}").casefold())
     return "".join(c for c in folded if not unicodedata.combining(c)).strip()
 
 

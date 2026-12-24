@@ -2,11 +2,12 @@
 
     python -m app.dispatcher.main
 
-- Claims due events with ``FOR UPDATE SKIP LOCKED`` (several dispatchers can run safely).
+- Claims one due event at a time with ``FOR UPDATE SKIP LOCKED`` and keeps the lock until the
+  result is committed, so several dispatchers can run side by side.
 - Signs each delivery with a short-lived HS256 JWT bound to the event id and body hash.
 - 2xx: ``dispatched``. n8n later reports the workflow result (``completed`` or ``failed``).
-- Errors: bounded exponential backoff with full jitter; after the maximum number of attempts the
-  event is ``dead`` and shown to operators.
+- Errors: bounded exponential backoff, half fixed and half random (equal jitter); after the
+  maximum number of attempts the event is ``dead`` and shown to operators.
 - Dispatched events that never report a result (n8n restarted mid-run) are delivered again
   after ``redeliver_after_s``. Delivery is therefore at-least-once; every workflow step is
   idempotent.
@@ -54,21 +55,19 @@ def webhook_url(settings: Settings, event_type: str) -> str:
     return f"{settings.n8n_base_url.rstrip('/')}/webhook/{path}"
 
 
-def claim(db: Session, settings: Settings, now: datetime) -> list[OutboxEvent]:
+def claim(db: Session, now: datetime) -> OutboxEvent | None:
     due = or_(
         (OutboxEvent.status.in_([OutboxStatus.PENDING, OutboxStatus.FAILED]))
         & (OutboxEvent.next_attempt_at <= now),
         (OutboxEvent.status == OutboxStatus.DISPATCHED)
         & (OutboxEvent.dispatched_at <= now - REDELIVER_AFTER),
     )
-    return list(
-        db.scalars(
-            select(OutboxEvent)
-            .where(due)
-            .order_by(OutboxEvent.created_at)
-            .limit(settings.dispatch_batch_size)
-            .with_for_update(skip_locked=True)
-        )
+    return db.scalar(
+        select(OutboxEvent)
+        .where(due)
+        .order_by(OutboxEvent.created_at)
+        .limit(1)
+        .with_for_update(skip_locked=True)
     )
 
 
@@ -122,13 +121,16 @@ def deliver(db: Session, settings: Settings, event: OutboxEvent, client: httpx.C
 
 def run_once(settings: Settings, client: httpx.Client) -> int:
     sessions = get_sessionmaker()
-    handled = 0
-    with sessions() as db:
-        for event in claim(db, settings, datetime.now(UTC)):
+    # One event per transaction: a commit releases every lock, so claiming a whole batch would
+    # let another dispatcher deliver the rest of it a second time.
+    for handled in range(settings.dispatch_batch_size):
+        with sessions() as db:
+            event = claim(db, datetime.now(UTC))
+            if event is None:
+                return handled
             deliver(db, settings, event, client)
-            db.commit()  # one event at a time: a crash never loses a delivery result
-            handled += 1
-    return handled
+            db.commit()
+    return settings.dispatch_batch_size
 
 
 def _handle_stop(_signum: int, _frame: FrameType | None) -> None:

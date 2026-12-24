@@ -4,6 +4,7 @@
   another one resolves to the existing id (409 handling), so retries and replays never create a
   second contact.
 - Unchanged data is not sent again (payload hash).
+- A remembered contact or company that was deleted in the CRM is looked up or created again.
 - A note is added once per assessment.
 - Transient failures leave the lead in ``retry_pending`` (stage ``crm_sync``) and answer 503 so
   n8n retries; permanent failures stop with 422 and need an operator.
@@ -14,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -66,6 +68,17 @@ def make_client(settings: Settings, record: Any, transport: Any = None) -> CrmCo
 
 def _hash(props: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(props, sort_keys=True).encode()).hexdigest()
+
+
+def _found(call: Callable[..., None], *args: Any) -> bool:
+    """Run a call that uses a remembered id; False when the CRM no longer knows it."""
+    try:
+        call(*args)
+    except CrmError as exc:
+        if exc.code != "not_found":
+            raise
+        return False
+    return True
 
 
 def sync(
@@ -136,16 +149,18 @@ def sync(
     contact_id, company_id = known_contact, known_company
     failure: CrmError | None = None
     try:
-        contact_id = contact_id or client.find_contact(email)
-        if contact_id:
-            client.update_contact(contact_id, props)
-        else:
-            contact_id = client.create_contact(props)
-        if domain:
-            company_id = (
-                company_id
-                or client.find_company(domain)
-                or client.create_company(company or domain, domain)
+        if known_contact and not _found(client.update_contact, known_contact, props):
+            contact_id = None  # deleted in the CRM; the new contact needs its note, too
+            needs_note = True
+        if contact_id is None:
+            contact_id = client.find_contact(email)
+            if contact_id:
+                client.update_contact(contact_id, props)
+            else:
+                contact_id = client.create_contact(props)
+        if domain and not (known_company and _found(client.associate, contact_id, known_company)):
+            company_id = client.find_company(domain) or client.create_company(
+                company or domain, domain
             )
             client.associate(contact_id, company_id)
         if needs_note:
@@ -155,12 +170,14 @@ def sync(
     finally:
         client.close()
 
-    lead = db.get(Lead, lead_id, with_for_update=True)
-    record = db.get(CrmSync, sync_id)
+    lead = db.get(Lead, lead_id, with_for_update=True, populate_existing=True)
+    record = db.get(CrmSync, sync_id, populate_existing=True)
     assert lead is not None
     assert record is not None
     db.add_all(attempts)
     record.attempts += len(attempts)
+    if known_contact and contact_id != known_contact:
+        record.noted_assessment_id = None  # its notes went with the deleted contact
     record.remote_contact_id = contact_id or record.remote_contact_id
     record.remote_company_id = company_id or record.remote_company_id
     if failure is not None:

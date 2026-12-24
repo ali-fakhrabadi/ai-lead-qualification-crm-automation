@@ -119,7 +119,8 @@ def _replay(db: Session, event: LeadEvent, p_hash: str, correlation_id: str) -> 
             "This idempotency key was already used with different content",
             code="idempotency_conflict",
         )
-    event.replay_count += 1
+    # Counted by the database: concurrent replays must not overwrite each other's count.
+    event.replay_count = LeadEvent.replay_count + 1
     audit.record(
         db,
         "lead.event_replayed",
@@ -172,7 +173,12 @@ def _possible_duplicates(db: Session, lead: Lead) -> list[tuple[Lead, list[str]]
     rows = db.scalars(
         select(Lead).where(
             Lead.id != lead.id,
-            Lead.email_normalized.like(f"{local}+%@{domain}") | (Lead.email_normalized == base),
+            # autoescape: "_" is common in mailbox names and a wildcard in LIKE.
+            (
+                Lead.email_normalized.startswith(f"{local}+", autoescape=True)
+                & Lead.email_normalized.endswith(f"@{domain}", autoescape=True)
+            )
+            | (Lead.email_normalized == base),
         )
     )
     for other in rows:
@@ -245,7 +251,7 @@ def submit(
             if not same_message:
                 lead.message = data["message"]
                 lead.interest = data["interest"]
-                if lead.status in lifecycle.REOPENABLE:
+                if lifecycle.reopens(lead):
                     lifecycle.transition(lead, LeadStatus.NEW)
                 elif lead.status not in (LeadStatus.NEW, LeadStatus.PENDING_QUALIFICATION):
                     # Mid-pipeline (e.g. a draft is waiting): do not restart behind the

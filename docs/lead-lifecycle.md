@@ -10,6 +10,7 @@ stateDiagram-v2
   pending_qualification --> needs_review: any review reason
   pending_qualification --> retry_pending: model unavailable
   qualified --> synced_to_crm
+  qualified --> follow_up_draft_ready: no CRM configured
   qualified --> retry_pending: CRM 429/5xx
   qualified --> failed: CRM 4xx
   synced_to_crm --> follow_up_draft_ready
@@ -21,7 +22,9 @@ stateDiagram-v2
   retry_pending --> pending_qualification
   retry_pending --> qualified
   retry_pending --> synced_to_crm
+  retry_pending --> follow_up_draft_ready
   failed --> retry_pending: operator retry
+  failed --> new: new inquiry
   follow_up_sent --> closed: operator only
   unqualified --> closed
 ```
@@ -33,7 +36,8 @@ rejects a lead. `retry_pending` and `failed` record the stage the lead reached
 replayed event continues exactly there.
 
 A new inquiry from the same email reopens a lead that is `closed`, `unqualified`,
-`follow_up_sent`, `follow_up_rejected` or `failed`. While a lead is mid-pipeline (for example a
+`follow_up_sent`, `follow_up_rejected` or `failed` (except when an approved reply could not be
+delivered: that is settled first). While a lead is mid-pipeline (for example a
 draft is waiting) a new inquiry does **not** restart it behind the operator's back: the message
 is recorded and the reason `new_inquiry_during_processing` is added.
 
@@ -41,7 +45,7 @@ is recorded and the reason `new_inquiry_during_processing` is added.
 
 Only business fields: interest, message, company, job title, company domain and country. Never
 the name, email address or phone number. The message is fenced as untrusted data
-(`<<<MESSAGE>>> ... <<<END MESSAGE>>>`; angle-bracket sequences are stripped from the text first), the system prompt says instructions inside it must be ignored,
+(`<<<MESSAGE>>> ... <<<END MESSAGE>>>`; runs of three or more angle brackets are replaced in the text first), the system prompt says instructions inside it must be ignored,
 and the model has **no tools**: it can only return JSON.
 
 The reply must match a strict schema (Pydantic, `extra="forbid"`; the same model generates the
@@ -82,10 +86,16 @@ Review reasons:
 - `not_a_sales_inquiry:<intent>`: support request, job application, vendor pitch
 - `possible_spam_or_test`
 - `service_fit_none`, `service_fit_unclear`
-- `evidence_not_found_in_message`: the model quoted text that is not in the message
+- `evidence_not_found_in_message`: the model quoted nothing, or only text that is not in the message
 - `score_below_threshold` (threshold 60)
 - `possible_duplicate_open`, `same_email_conflict_open`: an open duplicate review on the lead
 - `invalid_model_output`
+
+The reasons on the lead describe its current assessment: a new assessment or an override replaces
+them. Only the reasons of an open duplicate review stay until that review is resolved.
+
+If a new inquiry arrives while the model is still reading the old one, that answer is stored as
+superseded and the lead goes back to `new` for a fresh assessment.
 
 Operators can override the decision with a mandatory reason (audited); overriding to `qualified`
 resumes the pipeline. The rubric (business description, services, weights, threshold) is a JSON
