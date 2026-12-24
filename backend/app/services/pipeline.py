@@ -29,10 +29,6 @@ from app.db.models import (
 from app.services import audit, lifecycle, outbox
 
 S = LeadStatus
-REVIEW_REASON = {
-    DuplicateKind.POSSIBLE_SAME_PERSON: "possible_duplicate",
-    DuplicateKind.SAME_EMAIL_CONFLICT: "same_email_conflict",
-}
 
 
 def next_step(lead: Lead, settings: Settings) -> str:
@@ -87,6 +83,8 @@ def override(
     if lead.status is not target:
         lifecycle.transition(lead, target, by_operator=True)
     lead.decision = decision
+    if decision is not Decision.NEEDS_REVIEW:
+        lead.review_reasons = lifecycle.duplicate_reasons(lead)  # the person settled the rest
     if decision is Decision.QUALIFIED:
         lead.qualified_at = lead.qualified_at or datetime.now(UTC)
         outbox.enqueue(
@@ -111,12 +109,22 @@ def override(
     return lead
 
 
+def _approved_draft(db: Session, lead_id: uuid.UUID) -> FollowUpDraft | None:
+    return db.scalar(
+        select(FollowUpDraft).where(
+            FollowUpDraft.lead_id == lead_id, FollowUpDraft.status == DraftStatus.APPROVED
+        )
+    )
+
+
 def requalify(
     db: Session, lead_id: uuid.UUID, reason: str, user_id: uuid.UUID, correlation_id: str
 ) -> Lead:
     lead = _lead(db, lead_id)
     if lead.status in (S.FOLLOW_UP_APPROVED, S.PENDING_QUALIFICATION):
         raise Conflict(f"A lead in status {lead.status.value} cannot be re-qualified now")
+    if _approved_draft(db, lead.id) is not None:
+        raise Conflict("An approved follow-up is waiting for delivery; retry the delivery first")
     outbox.enqueue(
         db,
         outbox.LEAD_RECEIVED,
@@ -143,11 +151,7 @@ def retry(db: Session, lead_id: uuid.UUID, user_id: uuid.UUID, correlation_id: s
     if lead.status is S.FAILED:
         lifecycle.transition(lead, S.RETRY_PENDING, retry_stage=lead.retry_stage)
     if lead.retry_stage is Stage.FOLLOW_UP_DELIVERY:
-        draft = db.scalar(
-            select(FollowUpDraft).where(
-                FollowUpDraft.lead_id == lead.id, FollowUpDraft.status == DraftStatus.APPROVED
-            )
-        )
+        draft = _approved_draft(db, lead.id)
         if draft is None:
             raise AppError(
                 "No approved follow-up to deliver", code="nothing_to_retry", status_code=409
@@ -218,9 +222,9 @@ def resolve_duplicate(
             )
         )
     }
-    reason = REVIEW_REASON[review.kind]
     if review.kind not in still_open:
-        lead.review_reasons = [r for r in lead.review_reasons if r != reason]
+        settled = lifecycle.DUPLICATE_REASONS[review.kind]
+        lead.review_reasons = [r for r in lead.review_reasons if r not in settled]
     audit.record(
         db,
         "duplicate.resolved",

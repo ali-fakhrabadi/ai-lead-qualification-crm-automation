@@ -155,7 +155,9 @@ class FixtureProvider:
     model = "fixture-rules-v1"
 
     def chat_json(self, messages: list[dict[str, str]], schema: dict[str, Any]) -> LLMResult:
-        user = messages[-1]["content"] if messages else ""
+        # The inquiry, also when the last message is only the request to repair the JSON.
+        contents = [m["content"] for m in messages]
+        user = next((c for c in reversed(contents) if "<<<MESSAGE>>>" in c), "")
         if "subject" in schema.get("properties", {}):
             content = json.dumps(_fixture_draft(user))
         else:

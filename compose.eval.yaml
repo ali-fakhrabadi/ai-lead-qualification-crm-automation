@@ -13,7 +13,6 @@ services:
   dispatcher:
     environment:
       LEAD_ENVIRONMENT: test
-      LEAD_FAULT_INJECTION_ENABLED: "true"
   crm-demo:
     environment:
       CRM_DEMO_FAULTS_ENABLED: "true"

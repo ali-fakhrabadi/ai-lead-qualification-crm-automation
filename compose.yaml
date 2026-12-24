@@ -35,34 +35,60 @@ x-hardened: &hardened
   restart: unless-stopped
   logging: *default-logging
 
+# LEAD_* settings (backend/app/core/config.py). A key without a value is passed only when it is
+# set in .env; otherwise the application's own default applies. Settings that are missing here
+# on purpose are listed in backend/tests/unit/test_domain.py.
 x-app-env: &app-env
   LEAD_ENVIRONMENT: ${LEAD_ENVIRONMENT:-production}
   LEAD_LOG_LEVEL: ${LEAD_LOG_LEVEL:-INFO}
+  LEAD_ENABLE_DOCS:
   LEAD_DB_HOST: postgres
   LEAD_DB_NAME: leads
   LEAD_DB_USER: lead_app
   LEAD_DB_PASSWORD_FILE: /run/secrets/db_app_password
+  LEAD_DB_POOL_SIZE:
   LEAD_JWT_SECRET_FILE: /run/secrets/jwt_secret
   LEAD_INTERNAL_TOKEN_FILE: /run/secrets/internal_token
   LEAD_DISPATCH_SECRET_FILE: /run/secrets/dispatch_secret
   LEAD_WEBHOOK_SECRETS_FILE: /run/secrets/webhook_secrets
   LEAD_TRUST_PROXY_HEADERS: "true"
+  LEAD_ACCESS_TOKEN_MINUTES:
+  LEAD_REFRESH_TOKEN_DAYS:
+  LEAD_CORS_ORIGINS:
+  LEAD_WEBHOOK_TOLERANCE_S:
+  LEAD_REQUIRED_OPTIONAL_FIELDS:
+  LEAD_MAX_BODY_BYTES:
+  LEAD_RATE_LIMIT_PUBLIC_PER_MINUTE:
+  LEAD_RATE_LIMIT_WEBHOOK_PER_MINUTE:
+  LEAD_RATE_LIMIT_LOGIN_PER_MINUTE:
+  LEAD_RATE_LIMIT_REQUALIFY_PER_HOUR:
+  LEAD_RETENTION_DAYS:
   LEAD_LLM_PROVIDER: ${LEAD_LLM_PROVIDER:-ollama}
   LEAD_LLM_MODEL: ${LEAD_LLM_MODEL:-llama3.1:8b}
   LEAD_LLM_NUM_THREAD: ${LEAD_LLM_NUM_THREAD:-}
   LEAD_LLM_NUM_CTX: ${LEAD_LLM_NUM_CTX:-4096}
   LEAD_LLM_TIMEOUT_S: ${LEAD_LLM_TIMEOUT_S:-300}
+  LEAD_LLM_TEMPERATURE:
+  LEAD_LLM_SEED:
+  LEAD_LLM_KEEP_ALIVE:
   LEAD_LLM_DRAFT_FOLLOWUPS: ${LEAD_LLM_DRAFT_FOLLOWUPS:-true}
   LEAD_OLLAMA_BASE_URL: ${LEAD_OLLAMA_BASE_URL:-http://ollama:11434}
+  LEAD_OPENAI_BASE_URL:
   LEAD_OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+  LEAD_RUBRIC_FILE:  # /config/<file>, see config/README.md
   LEAD_CRM_PROVIDER: ${LEAD_CRM_PROVIDER:-demo}
   LEAD_CRM_BASE_URL: ${LEAD_CRM_BASE_URL:-http://crm-demo:8100}
   LEAD_CRM_LOCATION_ID: ${LEAD_CRM_LOCATION_ID:-}
   LEAD_CRM_TOKEN_FILE: /run/secrets/crm_token
-  LEAD_N8N_BASE_URL: http://n8n:5678
-  LEAD_DELIVERY_MODE: sink
+  LEAD_CRM_TIMEOUT_S:
+  LEAD_CRM_MAX_ATTEMPTS:
+  LEAD_CRM_BACKOFF_BASE_S:
+  LEAD_CRM_BACKOFF_CAP_S:
+  LEAD_CRM_PROPERTY_MAP_FILE:  # /config/<file>, see config/README.md
+  LEAD_DELIVERY_MODE: sink  # fixed: real email needs a deliberate change of this file
   LEAD_SMTP_HOST: mailpit
   LEAD_SMTP_PORT: "1025"
+  LEAD_MAIL_FROM:
   LEAD_FAULT_INJECTION_ENABLED: ${LEAD_FAULT_INJECTION_ENABLED:-false}
   LEAD_FAULT_ADMIN_TOKEN_FILE: /run/secrets/fault_admin_token
 
@@ -75,6 +101,26 @@ x-app-secrets: &app-secrets
   - openai_api_key
   - crm_token
   - fault_admin_token
+
+# The dispatcher reads the outbox and calls n8n: it gets no model, CRM, webhook or mail secret.
+# The JWT secret and the internal token are part of the settings check at start-up.
+x-dispatcher-env: &dispatcher-env
+  LEAD_ENVIRONMENT: ${LEAD_ENVIRONMENT:-production}
+  LEAD_LOG_LEVEL: ${LEAD_LOG_LEVEL:-INFO}
+  LEAD_DB_HOST: postgres
+  LEAD_DB_NAME: leads
+  LEAD_DB_USER: lead_app
+  LEAD_DB_PASSWORD_FILE: /run/secrets/db_app_password
+  LEAD_JWT_SECRET_FILE: /run/secrets/jwt_secret
+  LEAD_INTERNAL_TOKEN_FILE: /run/secrets/internal_token
+  LEAD_DISPATCH_SECRET_FILE: /run/secrets/dispatch_secret
+  LEAD_N8N_BASE_URL: http://n8n:5678
+  LEAD_DISPATCH_BATCH_SIZE:
+  LEAD_DISPATCH_POLL_S:
+  LEAD_DISPATCH_TIMEOUT_S:
+  LEAD_DISPATCH_MAX_ATTEMPTS:
+  LEAD_DISPATCH_BACKOFF_BASE_S:
+  LEAD_DISPATCH_BACKOFF_CAP_S:
 
 x-n8n-db: &n8n-db
   DB_TYPE: postgresdb
@@ -139,6 +185,8 @@ services:
     environment:
       <<: *app-env
     secrets: *app-secrets
+    volumes:
+      - ./config:/config:ro
     tmpfs: [/tmp]
     networks: [backend, edge]
     # A model server on the host (Ollama) is reachable as host.docker.internal.
@@ -154,8 +202,8 @@ services:
     image: ${LEAD_API_IMAGE:-lead-automation-api:local}
     command: [python, -m, app.dispatcher.main]
     environment:
-      <<: *app-env
-    secrets: *app-secrets
+      <<: *dispatcher-env
+    secrets: [db_app_password, jwt_secret, internal_token, dispatch_secret]
     tmpfs: [/tmp]
     networks: [backend]
     healthcheck:
@@ -372,9 +420,15 @@ services:
     profiles: [ollama]
     image: ollama/ollama:0.12.9@sha256:889ae74bdb4aa541044574d3e5e5dedde3c682c8b7918b6792aa031e7dfc8f06
     volumes: [ollama-data:/root/.ollama]
-    networks: [backend]
+    # edge: `ollama pull` needs the internet. No port is published.
+    networks: [backend, edge]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     logging: *default-logging
+    deploy:
+      resources:
+        limits: {memory: "${OLLAMA_MEMORY_LIMIT:-10G}"}
 
 volumes:
   postgres-data:

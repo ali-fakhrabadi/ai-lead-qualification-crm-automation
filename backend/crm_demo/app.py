@@ -348,6 +348,17 @@ async def create_company(request: Request) -> Any:
 )
 def associate(contact_id: int, company_id: int) -> Any:
     with engine().begin() as conn:
+        for table, object_id in ((contacts, contact_id), (companies, company_id)):
+            if conn.scalar(select(table.c.id).where(table.c.id == object_id)) is None:
+                _log("associations.put", 404)
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "status": "error",
+                        "category": "OBJECT_NOT_FOUND",
+                        "message": "resource not found",
+                    },
+                )
         conn.execute(
             pg_insert(associations)
             .values(contact_id=contact_id, company_id=company_id)

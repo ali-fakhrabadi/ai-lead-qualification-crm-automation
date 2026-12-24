@@ -8,7 +8,6 @@ the same test database (its own tables) and is reached through a real HTTP trans
 from __future__ import annotations
 
 import os
-import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -33,13 +32,17 @@ def _secret(name: str) -> str:
 
 
 def admin_url() -> URL:
+    name = os.environ.get("LEAD_DB_NAME", "leads_test")
+    if "test" not in name:
+        # Every test empties the tables: never do that to a database that holds real leads.
+        raise RuntimeError(f"refusing to run integration tests on {name!r}: not a test database")
     return URL.create(
         "postgresql+psycopg",
         username=os.environ.get("LEAD_DB_ADMIN_USER", "lead_owner"),
         password=_secret("LEAD_DB_ADMIN_PASSWORD"),
         host=os.environ.get("LEAD_DB_HOST", "postgres"),
         port=int(os.environ.get("LEAD_DB_PORT", "5432")),
-        database=os.environ.get("LEAD_DB_NAME", "leads_test"),
+        database=name,
     )
 
 
@@ -62,10 +65,11 @@ def admin_engine() -> Iterator[Engine]:
 
     from alembic import command
 
+    url = admin_url()  # refuses a database that is not for tests, before anything is touched
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "alembic"))
     command.upgrade(config, "head")
-    engine = create_engine(admin_url())
+    engine = create_engine(url)
     yield engine
     engine.dispose()
 
@@ -133,9 +137,18 @@ def sent_mail(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
 
     outbox: list[dict[str, str]] = []
 
-    def send(_settings: Any, to: str, subject: str, body: str, reference: str) -> str:
-        outbox.append({"to": to, "subject": subject, "body": body, "reference": reference})
-        return f"<{uuid.uuid4().hex}@test>"
+    def send(
+        _settings: Any, to: str, subject: str, body: str, reference: str, message_id: str
+    ) -> None:
+        outbox.append(
+            {
+                "to": to,
+                "subject": subject,
+                "body": body,
+                "reference": reference,
+                "message_id": message_id,
+            }
+        )
 
     monkeypatch.setattr(followups, "send", send)
     return outbox

@@ -43,7 +43,8 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "production"
     log_level: str = "INFO"
-    enable_docs: bool = True
+    # Interactive API docs; when not set: on everywhere except production.
+    enable_docs: bool | None = None
 
     # Database: the application connects as a non-owner role.
     db_host: str = "postgres"
@@ -143,7 +144,7 @@ class Settings(BaseSettings):
     def _load_secret_files(cls, data: Any) -> Any:
         return _read_secret_files(dict(data)) if isinstance(data, dict) else data
 
-    @field_validator("llm_num_thread", mode="before")
+    @field_validator("llm_num_thread", "enable_docs", mode="before")
     @classmethod
     def _empty_means_unset(cls, value: Any) -> Any:
         # Compose passes "${LEAD_LLM_NUM_THREAD:-}" through as an empty string when unset.
@@ -151,6 +152,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> Settings:
+        if self.enable_docs is None:
+            self.enable_docs = self.environment != "production"
         if self.environment == "production":
             for name in ("jwt_secret", "internal_token", "dispatch_secret"):
                 if len(getattr(self, name).get_secret_value()) < 32:

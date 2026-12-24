@@ -87,6 +87,13 @@ async function plan(json, runIndex = 0) {
   return item.json;
 }
 
+test('verify: rejects a token for another audience and an oversized payload', async () => {
+  const audience = await verify(envelope(), { aud: 'lead-api' });
+  assert.match(audience.reason, /issuer or audience/);
+  const large = await verify(envelope({ data: { reason: 'x'.repeat(65536) } }));
+  assert.match(large.reason, /too large/);
+});
+
 test('plan: 2xx continues with the next step named by the API', async () => {
   const result = await plan({ statusCode: 200, body: { next: 'follow_up_draft', status: 'synced_to_crm', detail: { changed: true } } });
   assert.equal(result.route, 'ok');
@@ -106,6 +113,11 @@ test('plan: transient errors are retried with a bounded, jittered wait', async (
   assert.equal(honoured.wait_s, 45);
   const capped = await plan({ statusCode: 503, headers: { 'retry-after': '600' }, body: {} }, 0);
   assert.equal(capped.wait_s, 60);
+  // The step's own backoff is capped, too, not only the server's wish.
+  const [late] = await run('plan_retry.js', {
+    replace: { STEP: 'qualify', MAX_ATTEMPTS: '9', BASE_WAIT_S: '20' }, json: { statusCode: 503 }, runIndex: 7,
+  });
+  assert.ok(late.json.wait_s >= 30 && late.json.wait_s <= 60, `wait ${late.json.wait_s}`);
 });
 
 test('plan: transient errors stop the run after the last attempt', async () => {

@@ -19,13 +19,18 @@ class DeliveryError(Exception):
     pass
 
 
-def send(settings: Settings, to: str, subject: str, body: str, reference: str) -> str:
+def new_message_id() -> str:
+    return make_msgid(idstring=uuid.uuid4().hex[:12], domain="lead-automation.local")
+
+
+def send(
+    settings: Settings, to: str, subject: str, body: str, reference: str, message_id: str
+) -> None:
     message = EmailMessage()
     message["From"] = settings.mail_from
     message["To"] = to
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=False)
-    message_id = make_msgid(idstring=uuid.uuid4().hex[:12], domain="lead-automation.local")
     message["Message-ID"] = message_id
     message["X-Lead-Reference"] = reference
     message["X-Lead-Delivery-Mode"] = settings.delivery_mode
@@ -35,4 +40,3 @@ def send(settings: Settings, to: str, subject: str, body: str, reference: str) -
             smtp.send_message(message)
     except (OSError, smtplib.SMTPException) as exc:
         raise DeliveryError(f"{type(exc).__name__}") from exc
-    return message_id

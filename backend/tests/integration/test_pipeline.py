@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from typing import Any
 
 import httpx
@@ -582,3 +583,214 @@ def test_stats_and_lead_detail(
     assert {"lead.created", "qualification.completed", "crm.synced", "follow_up.draft_created"} <= {
         h["action"] for h in history
     }
+
+
+# --- regressions found while writing the course about this project
+def use_settings(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
+    from app.core.config import get_settings
+
+    for name, value in values.items():
+        monkeypatch.setenv(f"LEAD_{name.upper()}", value)
+    get_settings.cache_clear()
+
+
+def test_without_a_crm_a_qualified_lead_gets_its_draft(
+    api: TestClient, clean_db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_settings(monkeypatch, crm_provider="none")
+    lead_id = create_lead(api)
+    assert step(api, lead_id, "qualify").json()["next"] == "follow_up_draft"
+    draft = step(api, lead_id, "follow-up-draft")
+    assert draft.status_code == 200, draft.text
+    assert one(clean_db, "SELECT status FROM leads")[0] == "follow_up_draft_ready"
+
+
+def test_with_a_crm_the_draft_waits_for_the_sync(api: TestClient) -> None:
+    lead_id = create_lead(api)
+    step(api, lead_id, "qualify")
+    assert step(api, lead_id, "follow-up-draft").status_code == 409
+
+
+def test_draft_step_resumes_after_a_workflow_error(
+    api: TestClient, clean_db: Engine, crm_transport: Any
+) -> None:
+    lead_id = qualified_and_synced(api)
+    api.post("/internal/v1/workflow-errors", headers=INTERNAL, json={"lead_id": lead_id})
+    assert one(clean_db, "SELECT status, retry_stage FROM leads") == (
+        "retry_pending",
+        "follow_up_draft",
+    )
+    assert step(api, lead_id, "follow-up-draft").status_code == 200
+    assert one(clean_db, "SELECT status FROM leads")[0] == "follow_up_draft_ready"
+
+
+def test_new_inquiry_reopens_a_failed_lead(api: TestClient, clean_db: Engine) -> None:
+    lead_id = create_lead(api)
+    with clean_db.begin() as conn:
+        conn.execute(text("UPDATE leads SET status = 'failed', retry_stage = 'crm_sync'"))
+    again = api.post(
+        "/api/v1/public/leads",
+        json={**lead_payload(), "message": "Any news? We also need help with our support inbox."},
+    )
+    assert again.status_code == 202, again.text
+    assert one(clean_db, "SELECT status, retry_stage FROM leads WHERE id = :l", l=lead_id) == (
+        "new",
+        None,
+    )
+
+
+def test_requalified_lead_with_an_open_draft_can_still_be_approved(
+    api: TestClient, clean_db: Engine, crm_transport: Any, operator: dict[str, str]
+) -> None:
+    lead_id = qualified_and_synced(api)
+    draft_id = step(api, lead_id, "follow-up-draft").json()["detail"]["draft_id"]
+    step(api, lead_id, "qualify", force=True)
+    step(api, lead_id, "crm-sync")
+    again = step(api, lead_id, "follow-up-draft").json()
+    assert again["detail"]["created"] is False and again["status"] == "follow_up_draft_ready"
+    approved = api.post(f"/api/v1/follow-ups/{draft_id}/approve", headers=operator, json={})
+    assert approved.status_code == 200, approved.text
+
+
+def test_message_that_arrives_during_the_model_call_is_assessed(
+    api: TestClient, clean_db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.qualification.providers import FixtureProvider
+
+    lead_id = create_lead(api)
+    original = FixtureProvider.chat_json
+    newer = "We offer SEO services and lead lists for agencies like yours; samples on request."
+
+    def slow(self: Any, messages: Any, schema: Any) -> Any:
+        monkeypatch.setattr(FixtureProvider, "chat_json", original)
+        sent = api.post("/api/v1/public/leads", json={**lead_payload(), "message": newer})
+        assert sent.status_code == 202, sent.text
+        return original(self, messages, schema)
+
+    monkeypatch.setattr(FixtureProvider, "chat_json", slow)
+    first = step(api, lead_id, "qualify").json()
+    assert (first["status"], first["next"]) == ("new", "stop")
+    assert one(clean_db, "SELECT superseded FROM assessments")[0] is True
+    queued = "SELECT count(*) FROM outbox_events WHERE payload->>'reason' = :r"
+    assert one(clean_db, queued, r="changed_during_qualification")[0] == 1
+    second = step(api, lead_id, "qualify").json()
+    assert second["status"] == "needs_review"
+    reasons = one(clean_db, "SELECT review_reasons FROM leads")[0]
+    assert "not_a_sales_inquiry:vendor_pitch" in reasons
+
+
+def test_review_reasons_describe_the_current_assessment(
+    api: TestClient, clean_db: Engine, operator: dict[str, str]
+) -> None:
+    lead_id = create_lead(
+        api, message="We offer SEO services and lead lists for agencies; happy to send samples."
+    )
+    step(api, lead_id, "qualify")
+    assert one(clean_db, "SELECT review_reasons FROM leads")[0] != []
+    api.post(
+        f"/api/v1/leads/{lead_id}/override",
+        headers=operator,
+        json={"decision": "qualified", "reason": "Known referral"},
+    )
+    assert one(clean_db, "SELECT review_reasons FROM leads")[0] == []
+
+
+def test_contact_and_company_deleted_in_the_crm_are_created_again(
+    api: TestClient, clean_db: Engine, crm_transport: Any, crm_admin: httpx.Client
+) -> None:
+    lead_id = qualified_and_synced(api)
+    with clean_db.begin() as conn:  # the same as a person deleting both in the CRM
+        conn.execute(text("TRUNCATE contact_company, notes, contacts, companies CASCADE"))
+        conn.execute(text("UPDATE leads SET status = 'qualified', job_title = 'Director'"))
+    again = step(api, lead_id, "crm-sync")
+    assert again.status_code == 200, again.text
+    stats = crm_admin.get("/_admin/stats").json()
+    assert (stats["contacts"], stats["companies"], stats["notes"]) == (1, 1, 1)
+
+
+def approved_draft(api: TestClient, operator: dict[str, str]) -> tuple[str, str]:
+    lead_id = qualified_and_synced(api)
+    draft_id = step(api, lead_id, "follow-up-draft").json()["detail"]["draft_id"]
+    api.post(f"/api/v1/follow-ups/{draft_id}/approve", headers=operator, json={})
+    return lead_id, draft_id
+
+
+def test_interrupted_delivery_is_not_repeated_without_a_person(
+    api: TestClient,
+    clean_db: Engine,
+    crm_transport: Any,
+    operator: dict[str, str],
+    sent_mail: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import followups
+
+    lead_id, draft_id = approved_draft(api, operator)
+    deliver = f"/internal/v1/follow-ups/{draft_id}/deliver"
+    working = followups.send
+
+    def dies_after_sending(*args: Any) -> None:
+        working(*args)
+        raise KeyboardInterrupt  # the process is killed: nothing after this line runs
+
+    monkeypatch.setattr(followups, "send", dies_after_sending)
+    with pytest.raises(KeyboardInterrupt):
+        from app.core.config import get_settings
+        from app.db.session import session_scope
+
+        with session_scope() as db:
+            followups.deliver(db, get_settings(), uuid.UUID(draft_id), "test")
+    monkeypatch.setattr(followups, "send", working)
+
+    redelivered = api.post(deliver, headers=INTERNAL)
+    assert redelivered.status_code == 409
+    assert redelivered.json()["error"]["code"] == "delivery_outcome_unknown"
+    assert len(sent_mail) == 1
+    assert one(clean_db, "SELECT status, retry_stage FROM leads") == (
+        "failed",
+        "follow_up_delivery",
+    )
+    # A person checked the mailbox and decides to send it again.
+    assert api.post(f"/api/v1/leads/{lead_id}/retry", headers=operator).status_code == 202
+    assert api.post(deliver, headers=INTERNAL).json()["detail"]["delivered_now"] is True
+    assert one(clean_db, "SELECT status FROM leads")[0] == "follow_up_sent"
+
+
+def test_undelivered_reply_is_settled_before_the_lead_moves_on(
+    api: TestClient, clean_db: Engine, crm_transport: Any, operator: dict[str, str]
+) -> None:
+    lead_id, _ = approved_draft(api, operator)
+    with clean_db.begin() as conn:
+        conn.execute(text("UPDATE leads SET status = 'failed', retry_stage = 'follow_up_delivery'"))
+    api.post(
+        "/api/v1/public/leads",
+        json={**lead_payload(), "message": "One more thing: we also use a second CRM in Spain."},
+    )
+    assert one(clean_db, "SELECT status, review_reasons FROM leads") == (
+        "failed",
+        ["new_inquiry_during_processing"],
+    )
+    refused = api.post(
+        f"/api/v1/leads/{lead_id}/requalify", headers=operator, json={"reason": "new message"}
+    )
+    assert refused.status_code == 409
+
+
+def test_two_dispatchers_never_deliver_the_same_event(api: TestClient) -> None:
+    from app.core.config import get_settings
+    from app.dispatcher.main import run_once
+
+    for i in range(4):
+        create_lead(api, email=f"person{i}@company{i}.example", website=None, company=f"C{i}")
+    seen: list[str] = []
+
+    def n8n(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["x-event-id"])
+        if len(seen) == 2:  # a second dispatcher starts in the middle of the first one's round
+            run_once(get_settings(), client)
+        return httpx.Response(202)
+
+    with httpx.Client(transport=httpx.MockTransport(n8n)) as client:
+        run_once(get_settings(), client)
+    assert len(seen) == 4
+    assert len(set(seen)) == 4

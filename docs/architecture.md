@@ -64,7 +64,7 @@ flowchart LR
 4. The **lead pipeline** workflow verifies the token and envelope, links its execution id to the
    event, asks the API for the lead's next step and runs it:
    `qualify → crm-sync → follow-up-draft`, each through an internal endpoint. Transient answers
-   (connection error, 429, 5xx) are retried with exponential backoff, full jitter and
+   (connection error, 429, 5xx) are retried with exponential backoff, jitter and
    `Retry-After`; permanent answers (4xx) stop the run for an operator.
 5. Qualification: the API sends only business fields (interest, message, company, job title,
    domain, country) to the model with a strict JSON schema, validates the reply (one repair

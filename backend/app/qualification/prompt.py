@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.qualification.rubric import Rubric
+from app.services.normalize import strip_joiners
 
 _INJECTION = re.compile(
     r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|all|system|your)\b"
@@ -45,7 +46,7 @@ _INJECTION = re.compile(
 
 
 def looks_like_injection(*texts: str | None) -> bool:
-    return any(t and _INJECTION.search(t) for t in texts)
+    return any(t and _INJECTION.search(strip_joiners(t)) for t in texts)
 
 
 @dataclass(frozen=True)
@@ -71,8 +72,9 @@ class LeadContext:
 
 
 def _fence(name: str, value: str) -> str:
-    # The fence label cannot be forged by the lead: angle brackets are stripped from the value.
-    clean = value.replace("<<<", "").replace(">>>", "")
+    # The fence label cannot be forged by the lead: runs of angle brackets are replaced. By a
+    # space, not by nothing: removing one run could join its neighbours into a new marker.
+    clean = re.sub(r"<{3,}|>{3,}", " ", value)
     return f"<<<{name}>>>\n{clean}\n<<<END {name}>>>"
 
 

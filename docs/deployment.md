@@ -75,10 +75,13 @@ has a container health check; `docker compose up --wait` returns when all are he
 
 Everything is in `.env` (non-secret) and `secrets/` (secret). Main settings: `LEAD_LLM_PROVIDER`
 (`ollama`, `openai`, `fixture`), `LEAD_LLM_MODEL`, `LEAD_OLLAMA_BASE_URL`, `LEAD_LLM_NUM_CTX`,
-`LEAD_LLM_DRAFT_FOLLOWUPS`, `LEAD_CRM_PROVIDER` (`demo`, `hubspot`, `none`),
-`LEAD_RUBRIC_FILE`, `LEAD_CRM_PROPERTY_MAP_FILE`, `LEAD_DELIVERY_MODE` (`sink`), rate limits
-`LEAD_RATE_LIMIT_*`, `LEAD_RETENTION_DAYS`. Production start-up refuses missing/short secrets,
-fault injection, and real SMTP without `LEAD_DELIVERY_ALLOW_REAL_RECIPIENTS=true`.
+`LEAD_LLM_DRAFT_FOLLOWUPS`, `LEAD_CRM_PROVIDER` (`demo`, `hubspot`, `gohighlevel`, `none`),
+`LEAD_RUBRIC_FILE` and `LEAD_CRM_PROPERTY_MAP_FILE` (files in `config/`, see
+[config/README.md](../config/README.md)), rate limits `LEAD_RATE_LIMIT_*`, dispatcher retries
+`LEAD_DISPATCH_*`, `LEAD_RETENTION_DAYS`. Every `LEAD_*` name listed in `compose.yaml` can be set in
+`.env`; the defaults are in `backend/app/core/config.py`. `LEAD_DELIVERY_MODE` is fixed to `sink`
+there. Production start-up refuses missing/short secrets, fault injection, and real SMTP without
+`LEAD_DELIVERY_ALLOW_REAL_RECIPIENTS=true`.
 
 **HTTPS:** the bundled `web` service speaks HTTP. For anything reachable beyond a trusted LAN,
 put a TLS-terminating reverse proxy with a real certificate in front of it and keep `WEB_BIND`

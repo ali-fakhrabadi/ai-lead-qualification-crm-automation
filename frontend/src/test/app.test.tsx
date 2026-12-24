@@ -116,6 +116,30 @@ describe("public lead form", () => {
     expect(screen.getByLabelText(/Work email/)).toHaveAttribute("aria-invalid", "true");
   });
 
+  it("keeps the submission id for an unchanged retry and renews it after an edit", async () => {
+    const ids: string[] = [];
+    mockApi({
+      "GET /api/v1/public/form-config": config,
+      "POST /api/v1/public/leads": (init) => {
+        ids.push(JSON.parse(String(init?.body)).submission_id);
+        return apiError(502, "bad_gateway", "No answer in time"); // it may have been stored
+      },
+    });
+    renderAt("/demo-form");
+    await screen.findByRole("option", { name: "CRM integration" });
+    await fill();
+    const send = screen.getByRole("button", { name: "Send request" });
+    for (const edit of [false, false, true]) {
+      if (edit) await userEvent.type(screen.getByLabelText(/Tell us about/), " By March.");
+      await userEvent.click(send);
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(await screen.findByRole("alert")).toHaveTextContent("No answer in time");
+    }
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
   it("keeps the honeypot out of reach of people and screen readers", async () => {
     mockApi({ "GET /api/v1/public/form-config": config });
     const { container } = renderAt("/demo-form");

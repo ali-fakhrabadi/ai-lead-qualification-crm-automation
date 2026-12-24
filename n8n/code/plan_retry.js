@@ -8,7 +8,8 @@
 //               error so the event is delivered again later (the dispatcher backs off)
 //   permanent   4xx: stop; an operator must act (nothing is retried automatically)
 //
-// The wait grows exponentially with full jitter and honours Retry-After, capped at 60 s.
+// The wait grows exponentially, half fixed and half random (equal jitter), and honours
+// Retry-After, capped at 60 s.
 const STEP = '__STEP__';
 const MAX_ATTEMPTS = __MAX_ATTEMPTS__;
 const BASE_WAIT_S = __BASE_WAIT_S__;

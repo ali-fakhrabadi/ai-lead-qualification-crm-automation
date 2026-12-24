@@ -1,7 +1,7 @@
 # API examples
 
 Base URL: the web entry point, e.g. `http://localhost:8080`. Interactive OpenAPI docs are
-disabled in production; the schemas are in `backend/app/schemas.py`. All examples use synthetic
+disabled in production (`LEAD_ENABLE_DOCS=true` switches them on); the schemas are in `backend/app/schemas.py`. All examples use synthetic
 data.
 
 ## Public lead form

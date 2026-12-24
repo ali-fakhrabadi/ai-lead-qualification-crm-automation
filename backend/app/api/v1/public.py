@@ -8,6 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import ratelimit
@@ -79,7 +80,9 @@ def submit_form(
 ) -> IntakeResponse:
     ratelimit.hit("public-form", ip, settings.rate_limit_public_per_minute)
     if form.nickname:
-        # Honeypot filled in: answer like a success so bots learn nothing, store nothing.
+        # Honeypot filled in: answer like a success so bots learn nothing, store nothing. The
+        # reference comes from the real sequence; a fixed one would give the trap away.
+        reference = db.scalar(select(func.nextval("lead_reference_seq")))
         audit.record(
             db,
             "intake.spam_dropped",
@@ -89,7 +92,10 @@ def submit_form(
             details={"reason": "honeypot"},
         )
         return IntakeResponse(
-            status="accepted", outcome="created", lead_reference="L-pending", correlation_id=cid
+            status="accepted",
+            outcome="created",
+            lead_reference=f"L-{reference}",
+            correlation_id=cid,
         )
     try:
         data = intake.normalize_submission(form, settings, get_rubric())

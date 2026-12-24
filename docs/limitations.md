@@ -27,6 +27,17 @@ customer deployment.
 - **One organisation, one rubric.** No multi-tenancy; one rubric file per deployment.
 - **Email delivery** is to a local sink. Real SMTP is implemented behind two explicit switches but
   was not used.
+- **Finished leads are not closed by the app.** There is no "close" action, so the retention purge
+  reaches `unqualified` leads only; the others have to be deleted by an admin.
+- **An n8n outage is bridged for a few minutes.** With the default 8 attempts an event becomes
+  `dead` after roughly 4-8 minutes and an operator has to retry it; raise
+  `LEAD_DISPATCH_MAX_ATTEMPTS` for longer maintenance.
+- **A lost answer can repeat a CRM note.** Contacts and companies are found again, but notes have
+  no key to search by: if the CRM stored one and the answer was lost, the retry adds a second one.
+- **The login limit counts per email address as well**, so somebody can lock a known account out for
+  a minute at a time.
+- **An approval does not name the draft version.** If two operators work on one draft at the same
+  moment, the later approval covers the text as it is stored then.
 - **No SSO/MFA** for operators; passwords + short-lived tokens only.
 - **Single application host.** No high availability; PostgreSQL backups are logical dumps.
 
